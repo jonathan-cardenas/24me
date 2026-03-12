@@ -1,0 +1,1350 @@
+# File: screens/finance_view.py
+"""
+Vista de FINANZAS rediseñada (mejorada):
+- Fecha por defecto = hoy (editable). Formato forzado: dd/mm/yyyy (solo números + '/')
+- Registros ordenados por fecha por defecto (más recientes arriba)
+- Filtrado por categoría (spinner con scroll)
+- Ordenar por Fecha asc/desc o por Categoría (con fechas internas ordenadas)
+- Buscador que filtra por cualquier campo del registro (fecha, tipo, categoría, concepto, monto)
+- Los registros se añaden/ordenan y se muestran desde arriba hacia abajo
+
+Correcciones realizadas (resumen):
+- Se corrigió el problema de "doble línea" entre Categoría y Concepto evitando duplicar divisores.
+- Las líneas divisorias (verticales) ahora se añaden también en cada fila para que la línea visual continúe hacia abajo sobre los registros.
+- El icono de "arrows" ahora permanece visible siempre y cambia de color a azul cuando la columna está activa (no desaparece).
+- Se incrementó el tamaño de letra de los encabezados (Fecha/Tipo/Categoría/Concepto/Monto) y de las celdas principales.
+
+"""
+
+from kivy.uix.boxlayout     import BoxLayout
+from kivy.uix.gridlayout    import GridLayout
+from kivy.uix.label         import Label
+from kivy.uix.textinput     import TextInput
+from kivy.uix.spinner       import Spinner, SpinnerOption
+from kivy.uix.widget        import Widget
+from kivy.uix.popup         import Popup
+from kivy.uix.button        import Button
+from kivy.graphics          import Color, RoundedRectangle
+from kivy.metrics           import dp
+from datetime               import datetime
+from widgets.pie_chart      import PieChartWidget
+import re
+
+
+class _WhiteSpinnerOption(SpinnerOption):
+    """Opción de spinner con fondo blanco, texto gris, sin separación entre ítems.
+
+    Mantiene el mismo formato tanto para 'Tipo' como para 'Categoría'.
+    """
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.background_normal   = ''
+        self.background_down     = ''
+        self.background_color    = (1, 1, 1, 1)
+        self.color               = (0.4, 0.4, 0.4, 1)
+        self.font_size           = dp(12)
+        self.height              = dp(36)
+        self.size_hint_y         = None
+
+
+class _VerticalDivider(Widget):
+    """Línea divisora vertical delgada entre columnas del header y filas."""
+    def __init__(self, **kw):
+        kw.setdefault('size_hint', (None, 1))
+        kw.setdefault('width', dp(1))
+        super().__init__(**kw)
+        from kivy.graphics import Color as GColor, Rectangle
+        with self.canvas:
+            GColor(0.78, 0.78, 0.82, 1)
+            self._rect = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._upd, size=self._upd)
+
+    def _upd(self, *_):
+        self._rect.pos  = self.pos
+        self._rect.size = self.size
+
+
+class _SortableHeader(BoxLayout):
+    """Encabezado de columna clicable con icono arrows y opcional divisor derecho.
+
+    Nota: ahora no oculta la imagen del icono cuando está activo; en su lugar cambia el color.
+    """
+
+    def __init__(self, text, size_hint_x=1, on_click=None, show_divider=False, **kw):
+        kw.setdefault('size_hint_y', None)
+        kw.setdefault('height', dp(36))
+        kw.setdefault('orientation', 'horizontal')
+        kw.setdefault('spacing', dp(4))
+        super().__init__(**kw)
+        self.size_hint_x = size_hint_x
+        self._on_click   = on_click
+        self._mode       = None
+
+        self._lbl = Label(
+            text=text,
+            font_size=dp(16),
+            bold=True,
+            color=(0.15, 0.15, 0.15, 1),
+            halign='center',
+            valign='middle',
+            size_hint_y=None,
+            height=dp(32),
+            size_hint_x=1,
+        )
+        self._lbl.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+        self.add_widget(self._lbl)
+
+        from kivy.uix.image import Image as KivyImage
+        # Mantener icono siempre visible; cambiaremos su color para indicar estado.
+        self._icon_img = KivyImage(
+            source='assets/arrows_icon.png',
+            size_hint=(None, None),
+            size=(dp(12), dp(12)),
+            pos_hint={'center_y': 0.5},
+            allow_stretch=True,
+            keep_ratio=True,
+            color=[0.35, 0.35, 0.50, 1],
+        )
+        self.add_widget(self._icon_img)
+
+        # No usamos _icon_lbl para mostrar flechas de texto; lo dejamos en blanco por compatibilidad.
+        self._icon_lbl = Label(
+            text='',
+            font_size=dp(10),
+            bold=True,
+            color=(0.20, 0.20, 0.75, 1),
+            size_hint=(None, 1),
+            width=dp(12),
+            halign='center',
+            valign='middle',
+        )
+        self._icon_lbl.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+        self.add_widget(self._icon_lbl)
+
+        if show_divider:
+            self.add_widget(_VerticalDivider())
+
+    def set_mode(self, mode):
+        self._mode = mode
+        # En lugar de ocultar la imagen, la mantenemos visible y cambiamos su tono.
+        if mode in ('asc', 'desc'):
+            # azul cuando está activo
+            self._icon_img.color = (106/255.0, 99/255.0, 255/255.0, 1)
+            self._icon_img.opacity = 1
+            # mantener label en blanco para no duplicar indicación
+            self._icon_lbl.text = ''
+        else:
+            self._icon_img.color = (0.35, 0.35, 0.50, 1)
+            self._icon_img.opacity = 1
+            self._icon_lbl.text = ''
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos) and self._on_click:
+            self._on_click()
+            return True
+        return super().on_touch_down(touch)
+
+
+# IMPORTS LOCALES (widgets/StyledButton, utils) -- se asume que existen en el proyecto
+from widgets import RoundedCard, StyledButton
+from utils   import (
+    WHITE, TEXT_DARK, TEXT_GRAY, INPUT_BG,
+    STAGE_QA, STAGE_REP,
+    rs, rf,
+)
+
+# Color azul pedido por el usuario (#6a63ff)
+BUTTON_BLUE = (106/255.0, 99/255.0, 255/255.0, 1.0)
+
+
+def parse_date_ddmmyyyy(text):
+    try:
+        return datetime.strptime(text, '%d/%m/%Y')
+    except Exception:
+        return None
+
+
+def _safe_ts(dt) -> float:
+    if dt is None:
+        return 0.0
+    try:
+        return dt.timestamp()
+    except (OSError, OverflowError, ValueError):
+        try:
+            return float(dt.toordinal())
+        except Exception:
+            return 0.0
+
+
+class RegistroRow(BoxLayout):
+    """Fila de registro seleccionable. Presenta columnas: Fecha, Tipo, Categoría, Concepto, Monto"""
+    def __init__(self, record, on_select=None, **kwargs):
+        kwargs.setdefault('orientation', 'horizontal')
+        kwargs.setdefault('size_hint_y', None)
+        kwargs.setdefault('height', dp(36))
+        kwargs.setdefault('spacing', dp(0))
+        super().__init__(**kwargs)
+
+        self.record = record
+        self._on_select = on_select
+        self._selected = False
+
+        with self.canvas.before:
+            self._bg_color = Color(1, 1, 1, 0)
+            self._bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(6)])
+        self.bind(pos=self._update_bg, size=self._update_bg)
+
+        tipo_color = STAGE_QA if record['tipo'] == 'Ingreso' else STAGE_REP
+
+        self.cols_props = {
+            'fecha':     0.18,
+            'tipo':      0.18,
+            'categoria': 0.18,
+            'concepto':  0.28,
+            'monto':     0.18,
+        }
+
+        # padding izquierdo igual que el header
+        self.padding = [dp(10), 0, dp(4), 0]
+
+        keys = ['fecha', 'tipo', 'categoria', 'concepto', 'monto']
+
+        for i, key in enumerate(keys):
+            text = record.get(key, '')
+            is_bold = (key == 'tipo')
+            # concepto alineado a la izquierda, resto centrado
+            h_align = 'center'
+            # tamaño de fuente ligeramente mayor para fecha/tipo/categoria/monto
+            fsize = dp(12) if key in ('fecha', 'tipo', 'categoria', 'monto') else dp(11)
+            lbl = Label(
+                text=text,
+                font_size=fsize,
+                color=tipo_color if key == 'tipo' else TEXT_DARK,
+                bold=is_bold,
+                halign=h_align,
+                valign='middle',
+                size_hint_x=self.cols_props.get(key, 0.2),
+                size_hint_y=None,
+                height=dp(36),
+            )
+            lbl.bind(size=lambda inst, val: setattr(inst, 'text_size', (inst.width, None)))
+            self.add_widget(lbl)
+
+    def _update_bg(self, *args):
+        self._bg.pos = self.pos
+        self._bg.size = self.size
+
+    def set_selected(self, selected):
+        self._selected = selected
+        if selected:
+            self._bg_color.rgba = (*BUTTON_BLUE[:3], 0.12)
+        else:
+            self._bg_color.rgba = (1, 1, 1, 0)
+
+    def on_touch_down(self, touch):
+        if self.collide_point(*touch.pos):
+            if self._on_select:
+                self._on_select(self)
+            return True
+        return super().on_touch_down(touch)
+
+
+class AddRecordPopup(Popup):
+    """
+    Popup para agregar un nuevo registro.
+    Reglas básicas mantenidas, con la interfaz ajustada para tener inputs/spinners de igual altura
+    y menos espacios verticales.
+    """
+
+    _CATS = {
+        'Ingreso': ['Salario', 'Negocio', 'Otro'],
+        'Egreso':  ['Renta/Casa', 'Mensualidad', 'Despensa', 'Transporte',
+                    'Servicios', 'Fitness', 'Hogar', 'Otro'],
+    }
+
+    def __init__(self, on_add_callback=None, **kwargs):
+        self._on_add_callback = on_add_callback
+        self._monto_cents = 0
+
+        # Menor espacio vertical y padding superior reducido para eliminar exceso
+        content = BoxLayout(orientation='vertical', spacing=dp(6), padding=[dp(14), dp(8), dp(14), dp(10)])
+
+        # ── Fecha ─────────────────────────────────────────────────────────────
+        content.add_widget(self._field_label('Fecha'))
+        self.inp_fecha = self._make_date_input()
+        content.add_widget(self.inp_fecha)
+
+        # ── Tipo ──────────────────────────────────────────────────────────────
+        content.add_widget(self._field_label('Tipo'))
+        self.inp_tipo = self._make_spinner('Ingreso', ['Ingreso', 'Egreso'])
+        content.add_widget(self.inp_tipo)
+
+        # ── Categoría (se actualiza al cambiar Tipo) ──────────────────────────
+        content.add_widget(self._field_label('Categoría'))
+        # mismo formato que inp_tipo
+        self.inp_categoria = self._make_spinner(self._CATS['Ingreso'][0], self._CATS['Ingreso'])
+        content.add_widget(self.inp_categoria)
+
+        self.inp_tipo.bind(text=self._on_tipo_change)
+
+        # ── Concepto ──────────────────────────────────────────────────────────
+        content.add_widget(self._field_label('Concepto'))
+        self.inp_concepto = self._make_input('Descripción...')
+        content.add_widget(self.inp_concepto)
+
+        # ── Monto ─────────────────────────────────────────────────────────────
+        content.add_widget(self._field_label('Monto ($)'))
+        self.inp_monto = self._make_monto_input()
+        content.add_widget(self.inp_monto)
+
+        self._err_lbl = Label(
+            text='',
+            font_size=dp(10),
+            color=(0.85, 0.15, 0.15, 1),
+            halign='center',
+            valign='middle',
+            size_hint_y=None,
+            height=dp(18),
+        )
+        self._err_lbl.bind(size=self._err_lbl.setter('text_size'))
+        content.add_widget(self._err_lbl)
+
+        # ── Botones ───────────────────────────────────────────────────────────
+        buttons = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(44), spacing=dp(8))
+
+        btn_cancel = StyledButton(text='Cancelar', font_size=rf(10, 11, 12),
+                                   bg_color=(1.0, 0.28, 0.28, 1))
+        btn_cancel.bind(on_press=lambda *_: self.dismiss())
+        buttons.add_widget(btn_cancel)
+
+        btn_add = StyledButton(text='Agregar', font_size=rf(10, 11, 12),
+                                bg_color=BUTTON_BLUE)
+        btn_add.bind(on_press=self._add_record)
+        buttons.add_widget(btn_add)
+
+        content.add_widget(buttons)
+
+        super().__init__(
+            title='Agregar Registro',
+            title_size=dp(15),
+            content=content,
+            size_hint=(None, None),
+            size=(dp(420), dp(520)),
+            auto_dismiss=False,
+            **kwargs
+        )
+
+    # ── helpers de layout ─────────────────────────────────────────────────────
+
+    def _field_label(self, text):
+        lbl = Label(text=text, font_size=dp(11), bold=True, color=TEXT_DARK,
+                    halign='left', valign='middle',
+                    size_hint_y=None, height=dp(18))
+        lbl.bind(size=lbl.setter('text_size'))
+        return lbl
+
+    def _make_input(self, hint):
+        return TextInput(
+            hint_text=hint, multiline=False, font_size=dp(11),
+            size_hint_y=None, height=dp(40),
+            background_normal='', background_active='',
+            background_color=INPUT_BG, foreground_color=TEXT_DARK,
+            hint_text_color=TEXT_GRAY, padding=[dp(12), dp(12)],
+            cursor_color=BUTTON_BLUE,
+        )
+
+    def _make_spinner(self, text, values):
+        return Spinner(
+            text=text,
+            values=values,
+            size_hint_y=None, height=dp(40),
+            background_normal='',
+            background_down='',
+            background_color=(1, 1, 1, 1),
+            color=(0.4, 0.4, 0.4, 1),
+            font_size=dp(12),
+            option_cls=_WhiteSpinnerOption,
+        )
+
+    def _make_date_input(self):
+        today = datetime.now().strftime('%d/%m/%Y')
+        inp = TextInput(
+            text=today,
+            hint_text='',
+            multiline=False,
+            font_size=dp(11),
+            size_hint_y=None, height=dp(40),
+            background_normal='', background_active='',
+            background_color=INPUT_BG, foreground_color=TEXT_DARK,
+            padding=[dp(12), dp(12)], cursor_color=BUTTON_BLUE,
+        )
+        inp._updating = False
+
+        def on_focus(instance, focused):
+            if focused:
+                instance._updating = True
+                instance.text = ''
+                instance._updating = False
+            elif not focused and instance.text.replace('/', '').strip() == '':
+                instance._updating = True
+                instance.text = today
+                instance._updating = False
+
+        def on_text(instance, value):
+            if instance._updating:
+                return
+            digits = re.sub(r'[^0-9]', '', value)[:8]
+            if len(digits) > 4:
+                formatted = digits[:2] + '/' + digits[2:4] + '/' + digits[4:]
+            elif len(digits) > 2:
+                formatted = digits[:2] + '/' + digits[2:]
+            else:
+                formatted = digits
+            if formatted != value:
+                instance._updating = True
+                instance.text = formatted
+                from kivy.clock import Clock
+                Clock.schedule_once(
+                    lambda *_: setattr(instance, 'cursor', (len(instance.text), 0)), 0
+                )
+                instance._updating = False
+
+        inp.bind(focus=on_focus, text=on_text)
+        return inp
+
+    def _make_monto_input(self):
+        inp = TextInput(
+            text='0.00',
+            multiline=False, font_size=dp(11),
+            size_hint_y=None, height=dp(40),
+            background_normal='', background_active='',
+            background_color=INPUT_BG, foreground_color=TEXT_DARK,
+            padding=[dp(12), dp(12)], cursor_color=BUTTON_BLUE,
+        )
+
+        def on_focus(instance, focused):
+            if focused:
+                self._monto_cents = 0
+                instance.text = '0.00'
+                from kivy.clock import Clock
+                Clock.schedule_once(lambda *_: setattr(instance, 'cursor', (len(instance.text), 0)), 0.05)
+
+        def on_text(instance, value):
+            digits_only = re.sub(r'[^0-9]', '', value)
+            expected = _cents_to_str(self._monto_cents)
+            if value == expected:
+                return
+            expected_digits = re.sub(r'[^0-9]', '', expected)
+            if len(digits_only) > len(expected_digits):
+                new_digit = digits_only[len(expected_digits):]
+                for ch in new_digit:
+                    self._monto_cents = self._monto_cents * 10 + int(ch)
+                    if self._monto_cents > 999_999_999:
+                        self._monto_cents = 999_999_999
+            elif len(digits_only) < len(expected_digits):
+                self._monto_cents = self._monto_cents // 10
+            formatted = _cents_to_str(self._monto_cents)
+            if instance.text != formatted:
+                instance.text = formatted
+
+        inp.bind(focus=on_focus, text=on_text)
+        return inp
+
+    def _on_tipo_change(self, spinner, tipo):
+        cats = self._CATS.get(tipo, ['Otro'])
+        self.inp_categoria.values = cats
+        self.inp_categoria.text   = cats[0]
+
+    def _add_record(self, *_):
+        fecha    = self.inp_fecha.text.strip()
+        tipo     = self.inp_tipo.text
+        categoria= self.inp_categoria.text
+        concepto = self.inp_concepto.text.strip()
+
+        self._err_lbl.text = ''
+
+        date_obj = parse_date_ddmmyyyy(fecha)
+        if not date_obj:
+            self._err_lbl.text = '⚠  Fecha inválida — usa el formato dd/mm/aaaa'
+            return
+        if not concepto:
+            self._err_lbl.text = '⚠  El campo Concepto no puede estar vacío'
+            return
+        if self._monto_cents == 0:
+            self._err_lbl.text = '⚠  El monto debe ser mayor a $0.00'
+            return
+
+        monto_val = self._monto_cents / 100.0
+
+        record = {
+            'fecha':     date_obj.strftime('%d/%m/%Y'),
+            'fecha_obj': date_obj,
+            'tipo':      tipo,
+            'categoria': categoria,
+            'concepto':  concepto,
+            'monto':     f'${monto_val:,.2f}',
+        }
+
+        if self._on_add_callback:
+            self._on_add_callback(record)
+
+        self.dismiss()
+
+
+def _cents_to_str(cents: int) -> str:
+    pesos    = cents // 100
+    centavos = cents  % 100
+    return f'{pesos:,}.{centavos:02d}'
+
+
+class FinanceView(BoxLayout):
+    """Vista de finanzas rediseñada y funcional."""
+    ALL_CATEGORIES = ['Salario', 'Negocio', 'Renta/Casa', 'Mensualidad',
+                      'Despensa', 'Transporte', 'Servicios', 'Fitness', 'Hogar', 'Otro']
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault('orientation', 'horizontal')
+        super().__init__(**kwargs)
+
+        with self.canvas.before:
+            Color(0.93, 0.93, 0.96, 1)
+            self._content_bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(20), 0, 0, 0])
+        self.bind(
+            pos =lambda *_: setattr(self._content_bg, 'pos',  self.pos),
+            size=lambda *_: setattr(self._content_bg, 'size', self.size),
+        )
+
+        pad = rs(6, 8, 10)
+        self.padding = [pad, pad]
+        self.spacing = dp(8)
+
+        self._records = []
+        self._filtered_records = []
+        self._selected_row = None
+
+        self.current_category = 'Todas'
+        self.current_sort = 'Fecha ↓'
+        self.current_search = ''
+
+        # modo del grafico
+        self.chart_mode = "Ingreso"
+
+        self._build()
+        self._refresh_display()
+
+    def _build(self):
+
+        left_section = BoxLayout(orientation='vertical', size_hint_x=0.67, spacing=dp(8))
+
+        table_card = RoundedCard(radius=16, bg_color=WHITE, orientation='vertical', padding=dp(12), spacing=dp(6))
+
+        header = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(40), spacing=dp(8))
+        header.add_widget(self._section_title('REGISTROS'))
+
+        search_box = RoundedCard(
+            radius=12,
+            bg_color=INPUT_BG,
+            size_hint_x=0.45,
+            padding=[dp(8), 0]
+        )
+
+        self.search_input = TextInput(
+            hint_text='Buscar...',
+            multiline=False,
+            background_normal='',
+            background_active='',
+            background_color=(0, 0, 0, 0),
+            foreground_color=TEXT_DARK,
+            padding=[dp(8), dp(10)],
+            cursor_color=BUTTON_BLUE,
+            size_hint_y=None,
+            height=dp(40),
+        )
+
+        self.search_input.bind(text=lambda inst, val: self._on_search(val))
+        search_box.add_widget(self.search_input)
+        header.add_widget(search_box)
+
+        btn_add = StyledButton(
+            text='+ Agregar',
+            font_size=rf(9, 10, 10),
+            size_hint=(None, 1),
+            width=dp(100),
+            bg_color=BUTTON_BLUE,
+        )
+        btn_add.bind(on_press=self._show_add_popup)
+        header.add_widget(btn_add)
+
+        self.btn_delete = StyledButton(
+            text='Eliminar',
+            font_size=rf(9, 10, 10),
+            size_hint=(None, 1),
+            width=dp(100),
+            bg_color=(1.0, 0.28, 0.28, 1),
+        )
+        self.btn_delete.color = (1, 1, 1, 1)
+        self.btn_delete.text_color = (1, 1, 1, 1)
+        self.btn_delete.bind(on_press=self._delete_selected)
+        self.btn_delete.disabled = True
+        header.add_widget(self.btn_delete)
+
+        table_card.add_widget(header)
+
+        # ── Encabezados de columna (Fecha y Categoría son clicables) ─────────
+        col_props = {
+            'Fecha':     0.18,
+            'Tipo':      0.18,
+            'Categoría': 0.18,
+            'Concepto':  0.28,
+            'Monto':     0.18,
+        }
+        headers = BoxLayout(
+            orientation='horizontal',
+            size_hint_y=None,
+            height=dp(36),
+            spacing=dp(0),
+            padding=[dp(10), 0, dp(4), 0],  # padding izquierdo para alinear con filas
+        )
+
+        # crear headers sin divisores (los añadimos manualmente para evitar duplicados)
+        self._hdr_fecha     = _SortableHeader('Fecha',     size_hint_x=col_props['Fecha'],
+                                               on_click=self._toggle_fecha_sort, show_divider=False)
+        self._hdr_tipo      = _SortableHeader('Tipo',      size_hint_x=col_props['Tipo'],
+                                               on_click=self._toggle_tipo_sort, show_divider=False)
+        self._hdr_categoria = _SortableHeader('Categoría', size_hint_x=col_props['Categoría'],
+                                               on_click=self._toggle_categoria_sort, show_divider=False)
+
+        # Añadir header + divisores entre Fecha | Tipo | Categoría. Las columnas Concepto y Monto
+        # ya incluyen su propio divisor izquierdo al construir sus contenedores, así evitamos duplicados.
+        headers.add_widget(self._hdr_fecha)
+        headers.add_widget(_VerticalDivider())
+        headers.add_widget(self._hdr_tipo)
+        headers.add_widget(_VerticalDivider())
+        headers.add_widget(self._hdr_categoria)
+
+        for col_name in ['Concepto', 'Monto']:
+            # contenedor con divisor izquierdo y label
+            col_box = BoxLayout(
+                orientation='horizontal',
+                size_hint_x=col_props[col_name],
+                size_hint_y=None,
+                height=dp(36),
+                spacing=dp(2),
+            )
+            # el divisor izquierdo aquí asegura continuidad con las filas
+            col_box.add_widget(_VerticalDivider())
+            lbl = Label(
+                text=col_name,
+                font_size=dp(12),
+                bold=True,
+                color=TEXT_DARK,
+                halign='center',
+                valign='middle',
+                size_hint_x=1,
+                size_hint_y=None,
+                height=dp(32),
+            )
+            lbl.bind(size=lbl.setter('text_size'))
+            col_box.add_widget(lbl)
+            headers.add_widget(col_box)
+
+        self._sync_header_indicators()
+        table_card.add_widget(headers)
+
+        from kivy.uix.scrollview import ScrollView
+
+        scroll = ScrollView(size_hint=(1, 1))
+
+        self.records_container = GridLayout(
+            cols=1,
+            size_hint_y=None,
+            spacing=dp(4)
+        )
+        self.records_container.bind(
+            minimum_height=self.records_container.setter('height')
+        )
+        scroll.add_widget(self.records_container)
+
+        self._empty_message = BoxLayout(
+            orientation='vertical',
+            size_hint_y=None,
+        )
+        scroll.bind(height=lambda inst, h: setattr(self._empty_message, 'height', max(h, dp(80))))
+
+        self._empty_message.add_widget(Widget())
+
+        empty_lbl = Label(
+            text='No hay registros\nHaz clic en "+ Agregar" para crear uno',
+            font_size=dp(11),
+            color=(*TEXT_GRAY[:3], 0.6),
+            halign='center',
+            valign='middle',
+            size_hint_y=None,
+            height=dp(48),
+        )
+        empty_lbl.bind(size=empty_lbl.setter('text_size'))
+        self._empty_message.add_widget(empty_lbl)
+        self._empty_message.add_widget(Widget())
+
+        self.records_container.add_widget(self._empty_message)
+
+        table_card.add_widget(scroll)
+
+        left_section.add_widget(table_card)
+        self.add_widget(left_section)
+
+        right_section = BoxLayout(
+            orientation='vertical',
+            size_hint_x=0.33,
+            spacing=dp(4)
+        )
+
+        # Reducir la altura para quitar espacio extra encima de las tarjetas
+        # ---------- FILA INGRESOS / EGRESOS ----------
+        summary_row = BoxLayout(
+            orientation='horizontal',
+            size_hint_y=0.33,
+            spacing=dp(8)
+        )
+
+        self.card_ingresos = self._summary_card(
+            'Ingresos',
+            '$0.00',
+            (0.20, 0.65, 0.40, 1)
+        )
+
+        self.card_egresos = self._summary_card(
+            'Egresos',
+            '$0.00',
+            (1.00, 0.25, 0.25, 1)
+        )
+
+        summary_row.add_widget(self.card_ingresos)
+        summary_row.add_widget(self.card_egresos)
+
+        right_section.add_widget(summary_row)
+
+
+        # ---------- ANALISIS POR CATEGORIA ----------
+        category_card = RoundedCard(
+            radius=12,
+            bg_color=WHITE,
+            orientation='vertical',
+            padding=dp(12),
+            spacing=dp(6),
+            size_hint_y=0.33
+        )
+
+        row = BoxLayout(
+            orientation='horizontal',
+            size_hint_y=None,
+            height=dp(40),
+            spacing=dp(6)
+        )
+
+        lbl = Label(
+            text='Análisis por Categoría',
+            font_size=dp(11),
+            bold=True,
+            color=TEXT_DARK,
+            halign='left',
+            valign='middle'
+        )
+        lbl.bind(size=lbl.setter('text_size'))
+
+        self.category_spinner = Spinner(
+            text='Todas',
+            values=['Todas'] + self.ALL_CATEGORIES,
+            size_hint=(None, None),
+            size=(dp(220), dp(40)),
+            background_normal='',
+            background_down='',
+            background_color=INPUT_BG,
+            color=TEXT_DARK,
+            font_size=dp(12),
+            option_cls=_WhiteSpinnerOption,
+        )
+
+        self.category_spinner.dropdown_cls.max_height = dp(200)
+        self.category_spinner.bind(
+            text=lambda inst, val: self._on_category_select(val)
+        )
+
+        row.add_widget(lbl)
+        row.add_widget(self.category_spinner)
+
+        category_card.add_widget(row)
+
+        self.desglose_lbl = Label(
+            text='Selecciona una categoría\npara ver el desglose',
+            font_size=dp(10),
+            color=TEXT_GRAY,
+            halign='center',
+            valign='middle'
+        )
+
+        self.desglose_lbl.bind(size=self.desglose_lbl.setter('text_size'))
+
+        category_card.add_widget(self.desglose_lbl)
+
+        right_section.add_widget(category_card)
+
+
+        # ---------- GRAFICAS ----------
+        charts_card = RoundedCard(
+            radius=12,
+            bg_color=WHITE,
+            orientation='vertical',
+            padding=dp(12),
+            spacing=dp(6),
+            size_hint_y=0.34
+        )
+
+        chart_header = BoxLayout(
+            orientation='horizontal',
+            size_hint_y=None,
+            height=dp(30),
+            spacing=dp(6)
+        )
+
+        chart_header.add_widget(Label(
+            text='Gráficas',
+            font_size=dp(11),
+            bold=True,
+            color=TEXT_DARK,
+            halign='left',
+            valign='middle'
+        ))
+
+        self.btn_chart_ing = StyledButton(
+            text='Ingresos',
+            size_hint=(None,None),
+            size=(dp(90),dp(28)),
+            font_size=dp(10),
+            bg_color=BUTTON_BLUE
+        )
+
+        self.btn_chart_ing.bind(
+            on_press=lambda *_: self._set_chart_mode("Ingreso")
+        )
+
+        self.btn_chart_egr = StyledButton(
+            text='Egresos',
+            size_hint=(None,None),
+            size=(dp(90),dp(28)),
+            font_size=dp(10),
+            bg_color=(0.8,0.8,0.8,1)
+        )
+
+        self.btn_chart_egr.bind(
+            on_press=lambda *_: self._set_chart_mode("Egreso")
+        )
+
+        chart_header.add_widget(self.btn_chart_ing)
+        chart_header.add_widget(self.btn_chart_egr)
+
+        charts_card.add_widget(chart_header)
+
+        charts_layout = BoxLayout(
+            orientation="horizontal",
+            spacing=dp(8)
+        )
+
+        # grafico (ahora va primero)
+        self.pie_chart = PieChartWidget(
+            hole=0.55,
+            size_hint_x=0.55
+        )
+
+        # contenedor de leyenda — AnchorLayout para centrar verticalmente
+        from kivy.uix.anchorlayout import AnchorLayout
+        self.pie_legend_anchor = AnchorLayout(
+            anchor_x='left',
+            anchor_y='center',
+            size_hint_x=0.45,
+        )
+        # BoxLayout interno: se redimensiona según número de categorías
+        self.pie_legend = BoxLayout(
+            orientation='vertical',
+            size_hint=(1, None),
+            height=dp(0),
+            spacing=dp(6),
+        )
+        self.pie_legend_anchor.add_widget(self.pie_legend)
+
+        charts_layout.add_widget(self.pie_chart)
+        charts_layout.add_widget(self.pie_legend_anchor)
+
+        charts_card.add_widget(charts_layout)
+
+        right_section.add_widget(charts_card)
+
+
+        self.add_widget(right_section)
+    # ========================= métodos UI =========================
+
+    def _show_add_popup(self, *args):
+        popup = AddRecordPopup(on_add_callback=self._add_record)
+        popup.open()
+
+    def _on_category_select(self, val):
+        self.current_category = val
+        self._refresh_display()
+
+    def _toggle_fecha_sort(self):
+        if self.current_sort == 'Fecha ↓':
+            self.current_sort = 'Fecha ↑'
+        else:
+            self.current_sort = 'Fecha ↓'
+        self._sync_header_indicators()
+        self._refresh_display()
+
+    def _toggle_tipo_sort(self):
+        if self.current_sort == 'Tipo ↓':
+            self.current_sort = 'Tipo ↑'
+        elif self.current_sort == 'Tipo ↑':
+            self.current_sort = 'Fecha ↓'
+        else:
+            self.current_sort = 'Tipo ↓'
+        self._sync_header_indicators()
+        self._refresh_display()
+
+    def _toggle_categoria_sort(self):
+        if self.current_sort == 'Categoría':
+            self.current_sort = 'Fecha ↓'
+        else:
+            self.current_sort = 'Categoría'
+        self._sync_header_indicators()
+        self._refresh_display()
+
+    def _sync_header_indicators(self):
+        if not hasattr(self, '_hdr_fecha'):
+            return
+        self._hdr_fecha.set_mode(None)
+        self._hdr_tipo.set_mode(None)
+        self._hdr_categoria.set_mode(None)
+        if self.current_sort == 'Fecha ↓':
+            self._hdr_fecha.set_mode('desc')
+        elif self.current_sort == 'Fecha ↑':
+            self._hdr_fecha.set_mode('asc')
+        elif self.current_sort == 'Tipo ↓':
+            self._hdr_tipo.set_mode('desc')
+        elif self.current_sort == 'Tipo ↑':
+            self._hdr_tipo.set_mode('asc')
+        elif self.current_sort == 'Categoría':
+            self._hdr_categoria.set_mode('asc')
+
+    def _on_search(self, val):
+        self.current_search = val.strip()
+        self._refresh_display()
+
+    # ========================= manejo registros =========================
+
+    def _add_record(self, record):
+        if 'fecha_obj' not in record:
+            record['fecha_obj'] = parse_date_ddmmyyyy(record['fecha']) or datetime.now()
+
+        self._records.append(record)
+
+        self._refresh_display()
+
+    def _on_row_selected(self, row):
+
+        if self._selected_row:
+            self._selected_row.set_selected(False)
+
+        self._selected_row = row
+
+        row.set_selected(True)
+
+        self.btn_delete.disabled = False
+
+    def _delete_selected(self, *args):
+
+        if not self._selected_row:
+            return
+
+        try:
+            self._records.remove(self._selected_row.record)
+        except ValueError:
+            pass
+
+        self._selected_row = None
+
+        self.btn_delete.disabled = True
+
+        self._refresh_display()
+
+    # ========================= lógica: filtrar / ordenar / mostrar =========================
+
+    def _refresh_display(self):
+
+        if self.current_category and self.current_category != 'Todas':
+            filtered = [
+                r for r in self._records
+                if r.get('categoria') == self.current_category
+            ]
+        else:
+            filtered = list(self._records)
+
+        q = self.current_search.lower()
+
+        if q:
+
+            def match(r):
+
+                for k in (
+                        'fecha',
+                        'tipo',
+                        'categoria',
+                        'concepto',
+                        'monto'
+                ):
+
+                    if q in str(r.get(k, '')).lower():
+                        return True
+
+                return False
+
+            filtered = [
+                r for r in filtered
+                if match(r)
+            ]
+
+        if self.current_sort == 'Fecha ↓':
+
+            filtered.sort(
+                key=lambda r: r.get('fecha_obj') or
+                parse_date_ddmmyyyy(
+                    r.get('fecha', '01/01/1970')
+                ),
+                reverse=True
+            )
+
+        elif self.current_sort == 'Fecha ↑':
+
+            filtered.sort(
+                key=lambda r: r.get('fecha_obj') or
+                parse_date_ddmmyyyy(
+                    r.get('fecha', '01/01/1970')
+                ),
+                reverse=False
+            )
+
+        elif self.current_sort == 'Categoría':
+
+            filtered.sort(
+                key=lambda r: (
+                    r.get('categoria', ''),
+                    -_safe_ts(r.get('fecha_obj'))
+                )
+            )
+
+        elif self.current_sort == 'Tipo ↓':
+            _order = {'Ingreso': 0, 'Egreso': 1}
+            filtered.sort(
+                key=lambda r: (
+                    _order.get(r.get('tipo', ''), 2),
+                    -_safe_ts(r.get('fecha_obj'))
+                )
+            )
+
+        elif self.current_sort == 'Tipo ↑':
+            _order = {'Egreso': 0, 'Ingreso': 1}
+            filtered.sort(
+                key=lambda r: (
+                    _order.get(r.get('tipo', ''), 2),
+                    -_safe_ts(r.get('fecha_obj'))
+                )
+            )
+
+        self._filtered_records = filtered
+
+        self.records_container.clear_widgets()
+
+        if not filtered:
+
+            self.records_container.add_widget(self._empty_message)
+
+        else:
+
+            for rec in filtered:
+
+                row = RegistroRow(
+                    rec,
+                    on_select=self._on_row_selected
+                )
+
+                self.records_container.add_widget(row)
+
+        self._update_totals()
+        self._update_desglose()
+        self._update_pie_chart()
+
+    def _update_totals(self):
+
+        ingresos = sum(
+            float(re.sub(r'[^\d\.\-]', '', r['monto']))
+            for r in self._records
+            if r['tipo'] == 'Ingreso'
+        ) if self._records else 0.0
+
+        egresos = sum(
+            float(re.sub(r'[^\d\.\-]', '', r['monto']))
+            for r in self._records
+            if r['tipo'] == 'Egreso'
+        ) if self._records else 0.0
+
+        self._update_summary_card(
+            self.card_ingresos,
+            f'${ingresos:,.2f}'
+        )
+
+        self._update_summary_card(
+            self.card_egresos,
+            f'${egresos:,.2f}'
+        )
+
+    def _update_summary_card(self, card, amount):
+
+        for child in card.children:
+
+            if getattr(child, 'font_size', None) and child.font_size >= dp(18):
+
+                child.text = amount
+
+                return
+
+    def _update_desglose(self):
+
+        if not self._filtered_records:
+
+            self.desglose_lbl.text = \
+                'Selecciona una categoría\npara ver el desglose'
+
+            return
+
+        totals = {}
+
+        for r in self._filtered_records:
+
+            cat = r.get('categoria', 'Otro')
+
+            totals.setdefault(
+                cat,
+                {
+                    'ing': 0.0,
+                    'eg': 0.0
+                }
+            )
+
+            amt = float(
+                re.sub(r'[^\d\.\-]', '', r['monto'])
+            )
+
+            if r['tipo'] == 'Ingreso':
+                totals[cat]['ing'] += amt
+            else:
+                totals[cat]['eg'] += amt
+
+        lines = []
+
+        for cat, t in totals.items():
+
+            lines.append(
+                f"{cat}: +${t['ing']:,.2f}  /  -${t['eg']:,.2f}"
+            )
+
+        self.desglose_lbl.text = '\n'.join(lines[:10])
+
+    def _set_chart_mode(self, mode):
+
+        self.chart_mode = mode
+
+        if mode == "Ingreso":
+            self.btn_chart_ing.bg_color = BUTTON_BLUE
+            self.btn_chart_egr.bg_color = (0.8,0.8,0.8,1)
+        else:
+            self.btn_chart_ing.bg_color = (0.8,0.8,0.8,1)
+            self.btn_chart_egr.bg_color = BUTTON_BLUE
+
+        self._update_pie_chart()
+
+    def _section_title(self, text):
+        lbl = Label(
+            text=text,
+            font_size=dp(20),
+            bold=True,
+            color=TEXT_DARK,
+            halign='left',
+            valign='middle',
+            size_hint=(None, None),
+            size=(dp(150), dp(40)),
+        )
+        return lbl
+    
+    def _update_pie_chart(self):
+
+        if not hasattr(self, "pie_chart"):
+            return
+
+        if not self._records:
+            self.pie_chart.update_data([])
+            if hasattr(self,"pie_legend"):
+                self.pie_legend.clear_widgets()
+                self.pie_legend.height  = dp(0)
+                self.pie_legend.spacing = dp(6)
+            return
+
+        totals = {}
+
+        for r in self._records:
+
+            # filtrar segun modo
+            if r["tipo"] != self.chart_mode:
+                continue
+
+            cat = r["categoria"]
+
+            amount = float(
+                re.sub(r"[^\d\.]", "", r["monto"])
+            )
+
+            totals.setdefault(cat, 0.0)
+            totals[cat] += amount
+
+        if not totals:
+            self.pie_chart.update_data([])
+            return
+
+        colors = [
+            (0.35,0.55,0.95,1),
+            (0.95,0.55,0.35,1),
+            (0.35,0.75,0.55,1),
+            (0.75,0.35,0.75,1),
+            (0.95,0.35,0.55,1),
+            (0.55,0.75,0.95,1),
+            (0.95,0.75,0.35,1),
+            (0.45,0.85,0.65,1),
+        ]
+
+        data = []
+
+        for i, (cat, val) in enumerate(totals.items()):
+
+            color = colors[i % len(colors)]
+
+            data.append(
+                (cat, val, color)
+            )
+
+        self.pie_chart.update_data(data)
+
+        # ----------------------------
+        # construir leyenda
+        # ----------------------------
+
+        self.pie_legend.clear_widgets()
+
+        total = sum(val for _, val, _ in data)
+
+        if total == 0:
+            return
+
+        ROW_H   = dp(22)
+        SPACING = dp(6)
+        n       = len(data)
+
+        # altura exacta para que el AnchorLayout lo centre perfectamente
+        self.pie_legend.height  = n * ROW_H + max(0, n - 1) * SPACING
+        self.pie_legend.spacing = SPACING
+
+        for cat, val, color in data:
+
+            percent = (val / total) * 100
+
+            row = BoxLayout(
+                orientation="horizontal",
+                size_hint_y=None,
+                height=ROW_H,
+                spacing=dp(6)
+            )
+
+            # cuadro de color — centrado verticalmente dentro del row
+            color_box = Widget(
+                size_hint=(None, None),
+                size=(dp(12), dp(12)),
+                pos_hint={'center_y': 0.5}
+            )
+
+            with color_box.canvas:
+                Color(*color)
+                RoundedRectangle(pos=color_box.pos, size=color_box.size, radius=[dp(2)])
+
+            color_box.bind(
+                pos=lambda inst, v: setattr(inst.canvas.children[-1], 'pos', v),
+                size=lambda inst, v: setattr(inst.canvas.children[-1], 'size', v)
+            )
+
+            # texto categoria + % — misma altura que el row
+            lbl = Label(
+                text=f"{cat} ({percent:.0f}%)",
+                font_size=dp(10),
+                color=TEXT_DARK,
+                halign="left",
+                valign="middle",
+                size_hint_y=None,
+                height=ROW_H,
+            )
+            lbl.bind(size=lbl.setter("text_size"))
+
+            row.add_widget(color_box)
+            row.add_widget(lbl)
+
+            self.pie_legend.add_widget(row)
+
+    def _summary_card(self, title, value, color):
+
+        card = RoundedCard(
+            radius=12,
+            bg_color=WHITE,
+            orientation='vertical',
+            padding=dp(12),
+            spacing=dp(6)
+        )
+
+        # ---- TITULO ARRIBA ----
+        title_lbl = Label(
+            text=title,
+            font_size=dp(11),
+            color=TEXT_GRAY,
+            halign='left',
+            valign='middle',
+            size_hint_y=None,
+            height=dp(22)   # igual que "Gráficas" y "Análisis"
+        )
+        title_lbl.bind(size=title_lbl.setter('text_size'))
+
+        # ---- ESPACIADOR SUPERIOR ----
+        top_space = Widget()
+
+        # ---- VALOR CENTRADO ----
+        value_lbl = Label(
+            text=value,
+            font_size=dp(22),
+            bold=True,
+            color=color,
+            halign='center',
+            valign='middle'
+        )
+        value_lbl.bind(size=value_lbl.setter('text_size'))
+
+        # ---- ESPACIADOR INFERIOR ----
+        bottom_space = Widget()
+
+        card.add_widget(title_lbl)
+        card.add_widget(top_space)
+        card.add_widget(value_lbl)
+        card.add_widget(bottom_space)
+
+        return card
