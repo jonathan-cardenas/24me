@@ -22,7 +22,7 @@ from kivy.uix.label         import Label
 from kivy.uix.textinput     import TextInput
 from kivy.uix.spinner       import Spinner, SpinnerOption
 from kivy.uix.widget        import Widget
-from kivy.uix.popup         import Popup
+from kivy.uix.modalview     import ModalView
 from kivy.uix.button        import Button
 from kivy.graphics          import Color, RoundedRectangle
 from kivy.metrics           import dp
@@ -64,6 +64,34 @@ class _VerticalDivider(Widget):
         self._rect.size = self.size
 
 
+class _TableWithDividers(BoxLayout):
+    """Contenedor vertical (header + scroll) que dibuja 4 lineas divisoras
+    continuas en canvas.after. Siempre visibles sin importar cuantas filas haya.
+    Las proporciones de columna deben coincidir con col_props en _build."""
+    COL_RATIOS = [0.20, 0.20, 0.20, 0.20, 0.20]
+    LEFT_PAD   = dp(0.20)
+    RIGHT_PAD  = dp(0.20)
+
+    def __init__(self, **kw):
+        kw.setdefault('orientation', 'vertical')
+        super().__init__(**kw)
+        from kivy.graphics import Color as GColor, Rectangle
+        with self.canvas.after:
+            GColor(0.78, 0.78, 0.82, 1)
+            self._lines = [Rectangle(size=(dp(1), self.height)) for _ in range(4)]
+        self.bind(pos=self._redraw, size=self._redraw)
+
+    def _redraw(self, *_):
+        x0     = self.x + self.LEFT_PAD
+        usable = self.width - self.LEFT_PAD - self.RIGHT_PAD
+        cum    = 0.0
+        for idx, rect in enumerate(self._lines):
+            cum += self.COL_RATIOS[idx]
+            lx = x0 + usable * cum
+            rect.pos  = (lx, self.y)
+            rect.size = (dp(1), self.height)
+
+
 class _SortableHeader(BoxLayout):
     """Encabezado de columna clicable con icono arrows y opcional divisor derecho.
 
@@ -74,51 +102,47 @@ class _SortableHeader(BoxLayout):
         kw.setdefault('size_hint_y', None)
         kw.setdefault('height', dp(36))
         kw.setdefault('orientation', 'horizontal')
-        kw.setdefault('spacing', dp(4))
+        kw.setdefault('spacing', dp(0))
         super().__init__(**kw)
         self.size_hint_x = size_hint_x
         self._on_click   = on_click
         self._mode       = None
 
+        # RelativeLayout: label ocupa todo el ancho (centrado real),
+        # el icono flota encima a la derecha sin desplazar el texto.
+        from kivy.uix.relativelayout import RelativeLayout
+        from kivy.uix.image import Image as KivyImage
+
+        rl = RelativeLayout(size_hint=(1, 1))
+
         self._lbl = Label(
             text=text,
-            font_size=dp(16),
+            font_size=dp(18),
             bold=True,
             color=(0.15, 0.15, 0.15, 1),
             halign='center',
             valign='middle',
-            size_hint_y=None,
-            height=dp(32),
-            size_hint_x=1,
+            pos_hint={'x': 0, 'y': 0},
+            size_hint=(1, 1),
         )
         self._lbl.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
-        self.add_widget(self._lbl)
+        rl.add_widget(self._lbl)
 
-        from kivy.uix.image import Image as KivyImage
-        # Mantener icono siempre visible; cambiaremos su color para indicar estado.
         self._icon_img = KivyImage(
             source='assets/arrows_icon.png',
             size_hint=(None, None),
-            size=(dp(12), dp(12)),
-            pos_hint={'center_y': 0.5},
+            size=(dp(16), dp(16)),
+            pos_hint={'center_x': 0.88, 'center_y': 0.5},
             allow_stretch=True,
             keep_ratio=True,
             color=[0.35, 0.35, 0.50, 1],
         )
-        self.add_widget(self._icon_img)
+        rl.add_widget(self._icon_img)
 
-        # No usamos _icon_lbl para mostrar flechas de texto; lo dejamos en blanco por compatibilidad.
-        self._icon_lbl = Label(
-            text='',
-            font_size=dp(10),
-            bold=True,
-            color=(0.20, 0.20, 0.75, 1),
-            size_hint=(None, 1),
-            width=dp(12),
-            halign='center',
-            valign='middle',
-        )
-        self._icon_lbl.bind(size=lambda inst, val: setattr(inst, 'text_size', val))
+        self.add_widget(rl)
+
+        # _icon_lbl mantenido vacio por compatibilidad
+        self._icon_lbl = Label(text='', size_hint=(None, 1), width=dp(0))
         self.add_widget(self._icon_lbl)
 
         if show_divider:
@@ -197,11 +221,11 @@ class RegistroRow(BoxLayout):
         tipo_color = STAGE_QA if record['tipo'] == 'Ingreso' else STAGE_REP
 
         self.cols_props = {
-            'fecha':     0.18,
-            'tipo':      0.18,
-            'categoria': 0.18,
-            'concepto':  0.28,
-            'monto':     0.18,
+            'fecha':     0.20,
+            'tipo':      0.20,
+            'categoria': 0.20,
+            'concepto':  0.20,
+            'monto':     0.20,
         }
 
         # padding izquierdo igual que el header
@@ -209,19 +233,14 @@ class RegistroRow(BoxLayout):
 
         keys = ['fecha', 'tipo', 'categoria', 'concepto', 'monto']
 
-        for i, key in enumerate(keys):
+        for key in keys:
             text = record.get(key, '')
-            is_bold = (key == 'tipo')
-            # concepto alineado a la izquierda, resto centrado
-            h_align = 'center'
-            # tamaño de fuente ligeramente mayor para fecha/tipo/categoria/monto
-            fsize = dp(12) if key in ('fecha', 'tipo', 'categoria', 'monto') else dp(11)
             lbl = Label(
                 text=text,
-                font_size=fsize,
+                font_size=dp(11),
                 color=tipo_color if key == 'tipo' else TEXT_DARK,
-                bold=is_bold,
-                halign=h_align,
+                bold=(key == 'tipo'),
+                halign='center',
                 valign='middle',
                 size_hint_x=self.cols_props.get(key, 0.2),
                 size_hint_y=None,
@@ -249,11 +268,11 @@ class RegistroRow(BoxLayout):
         return super().on_touch_down(touch)
 
 
-class AddRecordPopup(Popup):
+class AddRecordPopup(ModalView):
     """
     Popup para agregar un nuevo registro.
-    Reglas básicas mantenidas, con la interfaz ajustada para tener inputs/spinners de igual altura
-    y menos espacios verticales.
+    Usa ModalView con fondo transparente y RoundedRectangle en el container
+    para lograr bordes redondeados reales.
     """
 
     _CATS = {
@@ -263,39 +282,99 @@ class AddRecordPopup(Popup):
     }
 
     def __init__(self, on_add_callback=None, **kwargs):
+        kwargs.setdefault('size_hint', (None, None))
+        kwargs.setdefault('size', (dp(420), dp(433)))
+        kwargs['auto_dismiss'] = False
+        super().__init__(**kwargs)
+
         self._on_add_callback = on_add_callback
         self._monto_cents = 0
 
-        # Menor espacio vertical y padding superior reducido para eliminar exceso
-        content = BoxLayout(orientation='vertical', spacing=dp(6), padding=[dp(14), dp(8), dp(14), dp(10)])
+        # Fondo transparente para que el canvas del container sea visible
+        self.background_color = (0, 0, 0, 0)
+        self.background = ''
+
+        # Container principal con fondo redondeado — llena todo el ModalView
+        container = BoxLayout(
+            orientation='vertical',
+            padding=[dp(20), dp(10), dp(20), dp(20)],
+            spacing=dp(0),
+            size_hint=(1, 1),
+        )
+
+        with container.canvas.before:
+            from kivy.graphics import Color as _C, RoundedRectangle as _RR
+            _C(0.13, 0.13, 0.15, 1)
+            self._cont_rect = _RR(pos=container.pos, size=container.size, radius=[dp(16)])
+        container.bind(
+            pos =lambda inst, v: setattr(self._cont_rect, 'pos',  v),
+            size=lambda inst, v: setattr(self._cont_rect, 'size', v),
+        )
+
+        # ── Título ────────────────────────────────────────────────────────────
+        title_lbl = Label(
+            text='Agregar Registro',
+            font_size=dp(15),
+            bold=True,
+            color=(1, 1, 1, 1),
+            halign='left',
+            valign='middle',
+            size_hint_y=None,
+            height=dp(28),
+        )
+        title_lbl.bind(size=title_lbl.setter('text_size'))
+        container.add_widget(title_lbl)
+
+        # Separador
+        from kivy.uix.widget import Widget as _W
+        sep = _W(size_hint_y=None, height=dp(1))
+        with sep.canvas:
+            from kivy.graphics import Color as _C2, Rectangle as _Rect
+            _C2(0.27, 0.75, 0.82, 1)
+            sep._line = _Rect(pos=sep.pos, size=sep.size)
+        sep.bind(pos=lambda i, v: setattr(i._line, 'pos', v),
+                 size=lambda i, v: setattr(i._line, 'size', v))
+        container.add_widget(sep)
+
+        # Espaciador fijo entre separador y primer input (igual al padding inferior dp(20))
+        container.add_widget(Widget(size_hint_y=None, height=dp(20)))
+
+        # ── Inputs en su propio BoxLayout con spacing entre ellos ─────────────
+        inputs_box = BoxLayout(
+            orientation='vertical',
+            spacing=dp(20),
+            size_hint_y=None,
+        )
 
         # ── Fecha ─────────────────────────────────────────────────────────────
-        content.add_widget(self._field_label('Fecha'))
         self.inp_fecha = self._make_date_input()
-        content.add_widget(self.inp_fecha)
+        inputs_box.add_widget(self.inp_fecha)
 
         # ── Tipo ──────────────────────────────────────────────────────────────
-        content.add_widget(self._field_label('Tipo'))
         self.inp_tipo = self._make_spinner('Ingreso', ['Ingreso', 'Egreso'])
-        content.add_widget(self.inp_tipo)
+        inputs_box.add_widget(self.inp_tipo)
 
-        # ── Categoría (se actualiza al cambiar Tipo) ──────────────────────────
-        content.add_widget(self._field_label('Categoría'))
-        # mismo formato que inp_tipo
+        # ── Categoría ─────────────────────────────────────────────────────────
         self.inp_categoria = self._make_spinner(self._CATS['Ingreso'][0], self._CATS['Ingreso'])
-        content.add_widget(self.inp_categoria)
+        inputs_box.add_widget(self.inp_categoria)
 
         self.inp_tipo.bind(text=self._on_tipo_change)
 
         # ── Concepto ──────────────────────────────────────────────────────────
-        content.add_widget(self._field_label('Concepto'))
         self.inp_concepto = self._make_input('Descripción...')
-        content.add_widget(self.inp_concepto)
+        inputs_box.add_widget(self.inp_concepto)
 
         # ── Monto ─────────────────────────────────────────────────────────────
-        content.add_widget(self._field_label('Monto ($)'))
         self.inp_monto = self._make_monto_input()
-        content.add_widget(self.inp_monto)
+        inputs_box.add_widget(self.inp_monto)
+
+        # Calcular altura total del inputs_box: 5 inputs * dp(40) + 4 gaps * dp(10)
+        inputs_box.height = dp(40) * 5 + dp(20) * 4
+
+        container.add_widget(inputs_box)
+
+        # Spacer fijo dp(20) — mismo espacio que entre inputs
+        container.add_widget(Widget(size_hint_y=None, height=dp(20)))
 
         self._err_lbl = Label(
             text='',
@@ -304,35 +383,26 @@ class AddRecordPopup(Popup):
             halign='center',
             valign='middle',
             size_hint_y=None,
-            height=dp(18),
+            height=dp(0),
         )
         self._err_lbl.bind(size=self._err_lbl.setter('text_size'))
-        content.add_widget(self._err_lbl)
+        container.add_widget(self._err_lbl)
 
         # ── Botones ───────────────────────────────────────────────────────────
         buttons = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(44), spacing=dp(8))
-
-        btn_cancel = StyledButton(text='Cancelar', font_size=rf(10, 11, 12),
-                                   bg_color=(1.0, 0.28, 0.28, 1))
-        btn_cancel.bind(on_press=lambda *_: self.dismiss())
-        buttons.add_widget(btn_cancel)
 
         btn_add = StyledButton(text='Agregar', font_size=rf(10, 11, 12),
                                 bg_color=BUTTON_BLUE)
         btn_add.bind(on_press=self._add_record)
         buttons.add_widget(btn_add)
 
-        content.add_widget(buttons)
+        btn_cancel = StyledButton(text='Cancelar', font_size=rf(10, 11, 12),
+                                   bg_color=(1.0, 0.28, 0.28, 1))
+        btn_cancel.bind(on_press=lambda *_: self.dismiss())
+        buttons.add_widget(btn_cancel)
 
-        super().__init__(
-            title='Agregar Registro',
-            title_size=dp(15),
-            content=content,
-            size_hint=(None, None),
-            size=(dp(420), dp(520)),
-            auto_dismiss=False,
-            **kwargs
-        )
+        container.add_widget(buttons)
+        self.add_widget(container)
 
     # ── helpers de layout ─────────────────────────────────────────────────────
 
@@ -354,9 +424,11 @@ class AddRecordPopup(Popup):
         )
 
     def _make_spinner(self, text, values):
-        return Spinner(
+        # Excluir el valor ya seleccionado de la lista desplegable
+        filtered_values = [v for v in values if v != text]
+        sp = Spinner(
             text=text,
-            values=values,
+            values=filtered_values,
             size_hint_y=None, height=dp(40),
             background_normal='',
             background_down='',
@@ -365,6 +437,30 @@ class AddRecordPopup(Popup):
             font_size=dp(12),
             option_cls=_WhiteSpinnerOption,
         )
+        # Guardar lista completa para poder recalcular al cambiar selección
+        sp._all_values = list(values)
+
+        def _on_spinner_select(inst, new_val):
+            inst.values = [v for v in inst._all_values if v != new_val]
+
+        sp.bind(text=_on_spinner_select)
+        # Bordes redondeados en el dropdown
+        from kivy.uix.dropdown import DropDown
+        sp.dropdown_cls = DropDown
+        def _on_open(spinner, dropdown_widget):
+            dropdown_widget.bar_width = 0
+            with dropdown_widget.canvas.before:
+                from kivy.graphics import Color as _C, RoundedRectangle as _RR
+                _C(1, 1, 1, 1)
+                rr = _RR(pos=dropdown_widget.pos, size=dropdown_widget.size, radius=[dp(10)])
+                dropdown_widget._bg_rr = rr
+            def _upd(*_):
+                if hasattr(dropdown_widget, '_bg_rr'):
+                    dropdown_widget._bg_rr.pos  = dropdown_widget.pos
+                    dropdown_widget._bg_rr.size = dropdown_widget.size
+            dropdown_widget.bind(pos=_upd, size=_upd)
+        sp.bind(on_press=lambda inst: None)
+        return sp
 
     def _make_date_input(self):
         today = datetime.now().strftime('%d/%m/%Y')
@@ -421,39 +517,56 @@ class AddRecordPopup(Popup):
             background_color=INPUT_BG, foreground_color=TEXT_DARK,
             padding=[dp(12), dp(12)], cursor_color=BUTTON_BLUE,
         )
+        inp._updating = False
+
+        def _pin_cursor(inst, *_):
+            inst.cursor = (len(inst.text), 0)
 
         def on_focus(instance, focused):
             if focused:
+                instance._updating = True
                 self._monto_cents = 0
                 instance.text = '0.00'
+                instance._updating = False
                 from kivy.clock import Clock
-                Clock.schedule_once(lambda *_: setattr(instance, 'cursor', (len(instance.text), 0)), 0.05)
+                Clock.schedule_once(lambda *_: _pin_cursor(instance), 0.05)
 
         def on_text(instance, value):
-            digits_only = re.sub(r'[^0-9]', '', value)
-            expected = _cents_to_str(self._monto_cents)
-            if value == expected:
+            if instance._updating:
                 return
-            expected_digits = re.sub(r'[^0-9]', '', expected)
-            if len(digits_only) > len(expected_digits):
-                new_digit = digits_only[len(expected_digits):]
-                for ch in new_digit:
+            digits_now = re.sub(r'[^0-9]', '', value)
+            expected   = _cents_to_str(self._monto_cents)
+            if value == expected:
+                from kivy.clock import Clock
+                Clock.schedule_once(lambda *_: _pin_cursor(instance), 0)
+                return
+            digits_exp = re.sub(r'[^0-9]', '', expected)
+            if len(digits_now) > len(digits_exp):
+                for ch in digits_now[len(digits_exp):]:
                     self._monto_cents = self._monto_cents * 10 + int(ch)
                     if self._monto_cents > 999_999_999:
                         self._monto_cents = 999_999_999
-            elif len(digits_only) < len(expected_digits):
+            elif len(digits_now) < len(digits_exp):
                 self._monto_cents = self._monto_cents // 10
             formatted = _cents_to_str(self._monto_cents)
             if instance.text != formatted:
+                instance._updating = True
                 instance.text = formatted
+                instance._updating = False
+            from kivy.clock import Clock
+            Clock.schedule_once(lambda *_: _pin_cursor(instance), 0)
 
         inp.bind(focus=on_focus, text=on_text)
         return inp
 
     def _on_tipo_change(self, spinner, tipo):
         cats = self._CATS.get(tipo, ['Otro'])
-        self.inp_categoria.values = cats
+        # Excluir la opción seleccionada de la lista de tipo
+        spinner.values = [v for v in ['Ingreso', 'Egreso'] if v != tipo]
+        # Actualizar spinner de categoría con la lista del nuevo tipo
+        self.inp_categoria._all_values = list(cats)
         self.inp_categoria.text   = cats[0]
+        self.inp_categoria.values = [c for c in cats if c != cats[0]]
 
     def _add_record(self, *_):
         fecha    = self.inp_fecha.text.strip()
@@ -462,16 +575,20 @@ class AddRecordPopup(Popup):
         concepto = self.inp_concepto.text.strip()
 
         self._err_lbl.text = ''
+        self._err_lbl.height = dp(0)
 
         date_obj = parse_date_ddmmyyyy(fecha)
         if not date_obj:
             self._err_lbl.text = '⚠  Fecha inválida — usa el formato dd/mm/aaaa'
+            self._err_lbl.height = dp(18)
             return
         if not concepto:
             self._err_lbl.text = '⚠  El campo Concepto no puede estar vacío'
+            self._err_lbl.height = dp(18)
             return
         if self._monto_cents == 0:
             self._err_lbl.text = '⚠  El monto debe ser mayor a $0.00'
+            self._err_lbl.height = dp(18)
             return
 
         monto_val = self._monto_cents / 100.0
@@ -592,11 +709,11 @@ class FinanceView(BoxLayout):
 
         # ── Encabezados de columna (Fecha y Categoría son clicables) ─────────
         col_props = {
-            'Fecha':     0.18,
-            'Tipo':      0.18,
-            'Categoría': 0.18,
-            'Concepto':  0.28,
-            'Monto':     0.18,
+            'Fecha':     0.20,
+            'Tipo':      0.20,
+            'Categoría': 0.20,
+            'Concepto':  0.20,
+            'Monto':     0.20,
         }
         headers = BoxLayout(
             orientation='horizontal',
@@ -614,81 +731,48 @@ class FinanceView(BoxLayout):
         self._hdr_categoria = _SortableHeader('Categoría', size_hint_x=col_props['Categoría'],
                                                on_click=self._toggle_categoria_sort, show_divider=False)
 
-        # Añadir header + divisores entre Fecha | Tipo | Categoría. Las columnas Concepto y Monto
-        # ya incluyen su propio divisor izquierdo al construir sus contenedores, así evitamos duplicados.
+        # Las lineas divisoras las dibuja _TableWithDividers
         headers.add_widget(self._hdr_fecha)
-        headers.add_widget(_VerticalDivider())
         headers.add_widget(self._hdr_tipo)
-        headers.add_widget(_VerticalDivider())
         headers.add_widget(self._hdr_categoria)
 
         for col_name in ['Concepto', 'Monto']:
-            # contenedor con divisor izquierdo y label
-            col_box = BoxLayout(
-                orientation='horizontal',
-                size_hint_x=col_props[col_name],
-                size_hint_y=None,
-                height=dp(36),
-                spacing=dp(2),
-            )
-            # el divisor izquierdo aquí asegura continuidad con las filas
-            col_box.add_widget(_VerticalDivider())
             lbl = Label(
                 text=col_name,
-                font_size=dp(12),
+                font_size=dp(18),
                 bold=True,
                 color=TEXT_DARK,
                 halign='center',
                 valign='middle',
-                size_hint_x=1,
+                size_hint_x=col_props[col_name],
                 size_hint_y=None,
-                height=dp(32),
+                height=dp(36),
             )
             lbl.bind(size=lbl.setter('text_size'))
-            col_box.add_widget(lbl)
-            headers.add_widget(col_box)
+            headers.add_widget(lbl)
 
         self._sync_header_indicators()
-        table_card.add_widget(headers)
 
         from kivy.uix.scrollview import ScrollView
+
+        # _TableWithDividers: lineas continuas siempre visibles
+        self._table_container = _TableWithDividers(size_hint=(1, 1))
+        self._table_container.add_widget(headers)
 
         scroll = ScrollView(size_hint=(1, 1))
 
         self.records_container = GridLayout(
             cols=1,
             size_hint_y=None,
-            spacing=dp(4)
+            spacing=dp(0)
         )
         self.records_container.bind(
             minimum_height=self.records_container.setter('height')
         )
         scroll.add_widget(self.records_container)
 
-        self._empty_message = BoxLayout(
-            orientation='vertical',
-            size_hint_y=None,
-        )
-        scroll.bind(height=lambda inst, h: setattr(self._empty_message, 'height', max(h, dp(80))))
-
-        self._empty_message.add_widget(Widget())
-
-        empty_lbl = Label(
-            text='No hay registros\nHaz clic en "+ Agregar" para crear uno',
-            font_size=dp(11),
-            color=(*TEXT_GRAY[:3], 0.6),
-            halign='center',
-            valign='middle',
-            size_hint_y=None,
-            height=dp(48),
-        )
-        empty_lbl.bind(size=empty_lbl.setter('text_size'))
-        self._empty_message.add_widget(empty_lbl)
-        self._empty_message.add_widget(Widget())
-
-        self.records_container.add_widget(self._empty_message)
-
-        table_card.add_widget(scroll)
+        self._table_container.add_widget(scroll)
+        table_card.add_widget(self._table_container)
 
         left_section.add_widget(table_card)
         self.add_widget(left_section)
@@ -696,14 +780,14 @@ class FinanceView(BoxLayout):
         right_section = BoxLayout(
             orientation='vertical',
             size_hint_x=0.33,
-            spacing=dp(4)
+            spacing=dp(8)
         )
 
         # Reducir la altura para quitar espacio extra encima de las tarjetas
         # ---------- FILA INGRESOS / EGRESOS ----------
         summary_row = BoxLayout(
             orientation='horizontal',
-            size_hint_y=0.33,
+            size_hint_y=1,
             spacing=dp(8)
         )
 
@@ -730,9 +814,9 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=dp(12),
+            padding=[dp(14), dp(12)],
             spacing=dp(6),
-            size_hint_y=0.33
+            size_hint_y=1
         )
 
         row = BoxLayout(
@@ -744,19 +828,22 @@ class FinanceView(BoxLayout):
 
         lbl = Label(
             text='Análisis por Categoría',
-            font_size=dp(11),
+            font_size=dp(14),
             bold=True,
             color=TEXT_DARK,
             halign='left',
-            valign='middle'
+            valign='middle',
+            size_hint_x=None,
+            width=dp(155),
         )
         lbl.bind(size=lbl.setter('text_size'))
 
+        _all_cat_values = ['Todas'] + self.ALL_CATEGORIES
         self.category_spinner = Spinner(
             text='Todas',
-            values=['Todas'] + self.ALL_CATEGORIES,
-            size_hint=(None, None),
-            size=(dp(220), dp(40)),
+            values=[v for v in _all_cat_values if v != 'Todas'],
+            size_hint=(1, None),
+            height=dp(40),
             background_normal='',
             background_down='',
             background_color=INPUT_BG,
@@ -764,8 +851,32 @@ class FinanceView(BoxLayout):
             font_size=dp(12),
             option_cls=_WhiteSpinnerOption,
         )
+        self.category_spinner._all_values = _all_cat_values
+
+        def _on_cat_spinner_select(inst, new_val):
+            inst.values = [v for v in inst._all_values if v != new_val]
+
+        self.category_spinner.bind(text=_on_cat_spinner_select)
 
         self.category_spinner.dropdown_cls.max_height = dp(200)
+        # Bordes redondeados en el dropdown del category_spinner
+        from kivy.uix.dropdown import DropDown as _DD
+        _orig_open = self.category_spinner._toggle_dropdown
+        def _patched_open(*args):
+            _orig_open(*args)
+            if self.category_spinner._dropdown:
+                dd = self.category_spinner._dropdown
+                with dd.canvas.before:
+                    from kivy.graphics import Color as _C, RoundedRectangle as _RR
+                    _C(1, 1, 1, 1)
+                    rr = _RR(pos=dd.pos, size=dd.size, radius=[dp(10)])
+                    dd._bg_rr = rr
+                def _upd(*_):
+                    if hasattr(dd, '_bg_rr'):
+                        dd._bg_rr.pos  = dd.pos
+                        dd._bg_rr.size = dd.size
+                dd.bind(pos=_upd, size=_upd)
+        self.category_spinner._toggle_dropdown = _patched_open
         self.category_spinner.bind(
             text=lambda inst, val: self._on_category_select(val)
         )
@@ -795,50 +906,60 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=dp(12),
+            padding=[dp(14), dp(12)],
             spacing=dp(6),
-            size_hint_y=0.34
+            size_hint_y=1
         )
 
         chart_header = BoxLayout(
             orientation='horizontal',
             size_hint_y=None,
-            height=dp(30),
+            height=dp(40),
             spacing=dp(6)
         )
 
-        chart_header.add_widget(Label(
+        lbl_chart = Label(
             text='Gráficas',
-            font_size=dp(11),
+            font_size=dp(14),
             bold=True,
             color=TEXT_DARK,
             halign='left',
-            valign='middle'
-        ))
-
-        self.btn_chart_ing = StyledButton(
-            text='Ingresos',
-            size_hint=(None,None),
-            size=(dp(90),dp(28)),
-            font_size=dp(10),
-            bg_color=BUTTON_BLUE
+            valign='middle',
+            size_hint_x=None,
+            width=dp(155),
         )
 
-        self.btn_chart_ing.bind(
-            on_press=lambda *_: self._set_chart_mode("Ingreso")
-        )
+        lbl_chart.bind(size=lbl_chart.setter('text_size'))
 
-        self.btn_chart_egr = StyledButton(
-            text='Egresos',
-            size_hint=(None,None),
-            size=(dp(90),dp(28)),
-            font_size=dp(10),
-            bg_color=(0.8,0.8,0.8,1)
-        )
+        chart_header.add_widget(lbl_chart)
 
-        self.btn_chart_egr.bind(
-            on_press=lambda *_: self._set_chart_mode("Egreso")
-        )
+        def _make_chart_btn(text, active):
+            btn = Button(
+                text=text,
+                size_hint=(1, None),
+                height=dp(36),
+                font_size=dp(13),
+                bold=True,
+                color=(1, 1, 1, 1),
+                background_normal='',
+                background_down='',
+                background_color=(0, 0, 0, 0),
+            )
+            with btn.canvas.before:
+                from kivy.graphics import Color as _C, RoundedRectangle as _RR
+                btn._bg_clr = _C(*(BUTTON_BLUE if active else (0.8, 0.8, 0.8, 1)))
+                btn._bg_rr  = _RR(pos=btn.pos, size=btn.size, radius=[dp(6)])
+            btn.bind(
+                pos =lambda i, v: setattr(i._bg_rr, 'pos',  v),
+                size=lambda i, v: setattr(i._bg_rr, 'size', v),
+            )
+            return btn
+
+        self.btn_chart_ing = _make_chart_btn('Ingresos', active=True)
+        self.btn_chart_egr = _make_chart_btn('Egresos',  active=False)
+
+        self.btn_chart_ing.bind(on_press=lambda *_: self._set_chart_mode("Ingreso"))
+        self.btn_chart_egr.bind(on_press=lambda *_: self._set_chart_mode("Egreso"))
 
         chart_header.add_widget(self.btn_chart_ing)
         chart_header.add_widget(self.btn_chart_egr)
@@ -1062,20 +1183,14 @@ class FinanceView(BoxLayout):
 
         self.records_container.clear_widgets()
 
-        if not filtered:
+        for rec in filtered:
 
-            self.records_container.add_widget(self._empty_message)
+            row = RegistroRow(
+                rec,
+                on_select=self._on_row_selected
+            )
 
-        else:
-
-            for rec in filtered:
-
-                row = RegistroRow(
-                    rec,
-                    on_select=self._on_row_selected
-                )
-
-                self.records_container.add_widget(row)
+            self.records_container.add_widget(row)
 
         self._update_totals()
         self._update_desglose()
@@ -1162,11 +1277,11 @@ class FinanceView(BoxLayout):
         self.chart_mode = mode
 
         if mode == "Ingreso":
-            self.btn_chart_ing.bg_color = BUTTON_BLUE
-            self.btn_chart_egr.bg_color = (0.8,0.8,0.8,1)
+            self.btn_chart_ing._bg_clr.rgba = BUTTON_BLUE
+            self.btn_chart_egr._bg_clr.rgba = (0.8, 0.8, 0.8, 1)
         else:
-            self.btn_chart_ing.bg_color = (0.8,0.8,0.8,1)
-            self.btn_chart_egr.bg_color = BUTTON_BLUE
+            self.btn_chart_ing._bg_clr.rgba = (0.8, 0.8, 0.8, 1)
+            self.btn_chart_egr._bg_clr.rgba = BUTTON_BLUE
 
         self._update_pie_chart()
 
@@ -1309,19 +1424,20 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=dp(12),
+            padding=[dp(14), dp(12)],
             spacing=dp(6)
         )
 
         # ---- TITULO ARRIBA ----
         title_lbl = Label(
             text=title,
-            font_size=dp(11),
-            color=TEXT_GRAY,
+            font_size=dp(14),
+            bold=True,
+            color=TEXT_DARK,
             halign='left',
             valign='middle',
             size_hint_y=None,
-            height=dp(22)   # igual que "Gráficas" y "Análisis"
+            height=dp(26),
         )
         title_lbl.bind(size=title_lbl.setter('text_size'))
 
