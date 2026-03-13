@@ -71,6 +71,7 @@ class _TableWithDividers(BoxLayout):
     COL_RATIOS = [0.20, 0.20, 0.20, 0.20, 0.20]
     LEFT_PAD   = dp(0.20)
     RIGHT_PAD  = dp(0.20)
+    TOP_PAD    = dp(22)   # debe coincidir con el spacer encima de los headers
 
     def __init__(self, **kw):
         kw.setdefault('orientation', 'vertical')
@@ -84,12 +85,14 @@ class _TableWithDividers(BoxLayout):
     def _redraw(self, *_):
         x0     = self.x + self.LEFT_PAD
         usable = self.width - self.LEFT_PAD - self.RIGHT_PAD
+        line_y = self.y
+        line_h = self.height - self.TOP_PAD
         cum    = 0.0
         for idx, rect in enumerate(self._lines):
             cum += self.COL_RATIOS[idx]
             lx = x0 + usable * cum
-            rect.pos  = (lx, self.y)
-            rect.size = (dp(1), self.height)
+            rect.pos  = (lx, line_y)
+            rect.size = (dp(1), line_h)
 
 
 class _SortableHeader(BoxLayout):
@@ -250,8 +253,10 @@ class RegistroRow(BoxLayout):
             self.add_widget(lbl)
 
     def _update_bg(self, *args):
-        self._bg.pos = self.pos
-        self._bg.size = self.size
+        left  = dp(10)
+        right = dp(4)
+        self._bg.pos  = (self.x + left, self.y)
+        self._bg.size = (self.width - left - right, self.height)
 
     def set_selected(self, selected):
         self._selected = selected
@@ -631,9 +636,9 @@ class FinanceView(BoxLayout):
             size=lambda *_: setattr(self._content_bg, 'size', self.size),
         )
 
-        pad = rs(6, 8, 10)
+        pad = dp(14)
         self.padding = [pad, pad]
-        self.spacing = dp(8)
+        self.spacing = dp(14)
 
         self._records = []
         self._filtered_records = []
@@ -655,13 +660,13 @@ class FinanceView(BoxLayout):
 
         table_card = RoundedCard(radius=16, bg_color=WHITE, orientation='vertical', padding=dp(12), spacing=dp(6))
 
-        header = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(40), spacing=dp(8))
+        header = BoxLayout(orientation='horizontal', size_hint_y=None, height=dp(40), spacing=dp(16))
         header.add_widget(self._section_title('REGISTROS'))
 
         search_box = RoundedCard(
             radius=12,
             bg_color=INPUT_BG,
-            size_hint_x=0.45,
+            size_hint_x=0.58,
             padding=[dp(8), 0]
         )
 
@@ -757,6 +762,11 @@ class FinanceView(BoxLayout):
 
         # _TableWithDividers: lineas continuas siempre visibles
         self._table_container = _TableWithDividers(size_hint=(1, 1))
+
+        # Espacio encima de los encabezados (las líneas divisoras ya cubren toda la altura)
+        from kivy.uix.widget import Widget as _HeaderSpacer
+        self._table_container.add_widget(_HeaderSpacer(size_hint_y=None, height=dp(22)))
+
         self._table_container.add_widget(headers)
 
         scroll = ScrollView(size_hint=(1, 1))
@@ -780,15 +790,16 @@ class FinanceView(BoxLayout):
         right_section = BoxLayout(
             orientation='vertical',
             size_hint_x=0.33,
-            spacing=dp(8)
+            spacing=dp(14),
         )
 
         # Reducir la altura para quitar espacio extra encima de las tarjetas
         # ---------- FILA INGRESOS / EGRESOS ----------
         summary_row = BoxLayout(
             orientation='horizontal',
-            size_hint_y=1,
-            spacing=dp(8)
+            size_hint_y=None,
+            height=dp(140),
+            spacing=dp(14)
         )
 
         self.card_ingresos = self._summary_card(
@@ -814,8 +825,8 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=[dp(14), dp(12)],
-            spacing=dp(6),
+            padding=[dp(14), dp(16)],
+            spacing=dp(8),
             size_hint_y=1
         )
 
@@ -827,14 +838,15 @@ class FinanceView(BoxLayout):
         )
 
         lbl = Label(
-            text='Análisis por Categoría',
-            font_size=dp(14),
+            text='Análisis',
+            font_size=dp(18),
             bold=True,
             color=TEXT_DARK,
             halign='left',
             valign='middle',
             size_hint_x=None,
             width=dp(155),
+            padding_x=dp(6),
         )
         lbl.bind(size=lbl.setter('text_size'))
 
@@ -906,8 +918,8 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=[dp(14), dp(12)],
-            spacing=dp(6),
+            padding=[dp(14), dp(16)],
+            spacing=dp(8),
             size_hint_y=1
         )
 
@@ -920,13 +932,14 @@ class FinanceView(BoxLayout):
 
         lbl_chart = Label(
             text='Gráficas',
-            font_size=dp(14),
+            font_size=dp(18),
             bold=True,
             color=TEXT_DARK,
             halign='left',
             valign='middle',
             size_hint_x=None,
             width=dp(155),
+            padding_x=dp(6),
         )
 
         lbl_chart.bind(size=lbl_chart.setter('text_size'))
@@ -936,8 +949,7 @@ class FinanceView(BoxLayout):
         def _make_chart_btn(text, active):
             btn = Button(
                 text=text,
-                size_hint=(1, None),
-                height=dp(36),
+                size_hint=(1, 1),
                 font_size=dp(13),
                 bold=True,
                 color=(1, 1, 1, 1),
@@ -1296,6 +1308,7 @@ class FinanceView(BoxLayout):
             size_hint=(None, None),
             size=(dp(150), dp(40)),
         )
+        lbl.bind(size=lbl.setter('text_size'))
         return lbl
     
     def _update_pie_chart(self):
@@ -1330,6 +1343,10 @@ class FinanceView(BoxLayout):
 
         if not totals:
             self.pie_chart.update_data([])
+            if hasattr(self, "pie_legend"):
+                self.pie_legend.clear_widgets()
+                self.pie_legend.height  = dp(0)
+                self.pie_legend.spacing = dp(6)
             return
 
         colors = [
@@ -1424,20 +1441,21 @@ class FinanceView(BoxLayout):
             radius=12,
             bg_color=WHITE,
             orientation='vertical',
-            padding=[dp(14), dp(12)],
+            padding=[dp(14), dp(16)],
             spacing=dp(6)
         )
 
         # ---- TITULO ARRIBA ----
         title_lbl = Label(
             text=title,
-            font_size=dp(14),
+            font_size=dp(18),
             bold=True,
             color=TEXT_DARK,
             halign='left',
             valign='middle',
             size_hint_y=None,
             height=dp(26),
+            padding_x=dp(6),
         )
         title_lbl.bind(size=title_lbl.setter('text_size'))
 
